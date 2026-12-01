@@ -25,7 +25,7 @@ def data_root():
     else:
         base = Path.home() / ".local" / "share"
     return base / "ShareholderSouvenirs"
-FILTERS = ["全部", "已持有", "未持有", "關注中", "最後買進日未過"]
+FILTERS = ["全部", "已持有", "未持有", "關注中", "已在規劃中", "最後買進日未過"]
 APP_DEFAULTS = {**trading.DEFAULT_SETTINGS, "reminder_days": 14}
 SETTING_FIELDS = [
     ("fee_rate", "手續費率", "法定 0.001425"),
@@ -36,9 +36,9 @@ SETTING_FIELDS = [
     ("reminder_days", "提醒天數", "最後買進日/開會日幾天內列入提醒"),
 ]
 PALETTES = {  # 低飽和度避免刺眼
-    "light": {"held": "#e3f1e3", "watch": "#faf0cf", "zebra": "#f6f6f6", "fg": "#1d1d1f",
+    "light": {"held": "#e3f1e3", "watch": "#faf0cf", "zebra": "#f6f6f6", "planned": "#d6e6fa", "fg": "#1d1d1f",
               "bg": "#ececec", "field": "#ffffff", "btn": "#dcdcdc", "sel": "#b8d0ee"},
-    "dark": {"held": "#24402d", "watch": "#4a4223", "zebra": "#2a2a2c", "fg": "#e8e8e8",
+    "dark": {"held": "#24402d", "watch": "#4a4223", "zebra": "#2a2a2c", "planned": "#2b4468", "fg": "#e8e8e8",
              "bg": "#2b2b2d", "field": "#1e1e20", "btn": "#444447", "sel": "#3d5a80"},
 }
 THEMES = [("auto", "跟隨系統"), ("light", "淺色"), ("dark", "深色")]
@@ -101,7 +101,7 @@ class App(tk.Tk):
             self.style_text(tx)
 
     def style_tree(self, tree):
-        for tag in ("held", "watch", "zebra"):
+        for tag in ("planned", "held", "watch", "zebra"):
             tree.tag_configure(tag, background=self.pal[tag], foreground=self.pal["fg"])
 
     def style_text(self, tx):
@@ -181,7 +181,7 @@ class App(tk.Tk):
         paned = ttk.PanedWindow(self.tab_stocks, orient="horizontal")
         paned.pack(fill="both", expand=True)
         self.cols = [("watch", "★", 30, "center"), ("code", "代號", 60), ("name", "名稱", 90),
-                     ("close", "股價", 70, "e"), ("shares", "持股", 70, "e"), ("souvenir", "今年紀念品", 190),
+                     ("close", "股價", 70, "e"), ("shares", "持股", 70, "e"), ("plan", "規劃", 100), ("souvenir", "今年紀念品", 190),
                      ("last_buy", "最後買進", 90), ("meeting", "開會日", 90), ("prev", "去年紀念品", 160)]
         lf, self.tree = self._tree(paned, self.cols, selectmode="extended")
         for key, text, *_ in self.cols:
@@ -292,11 +292,13 @@ class App(tk.Tk):
     def remove_plan(self):
         self.store.remove_plans([int(i) for i in self.plan_tree.selection()])
         self.refresh_plan()
+        self.populate()
 
     def clear_plan(self):
         if self.store.plans and messagebox.askyesno("確認", "清空全部規劃？"):
             self.store.clear_plans()
             self.refresh_plan()
+            self.populate()
 
     def execute_plan(self):
         if not self.store.plans:
@@ -406,11 +408,17 @@ class App(tk.Tk):
             "watch": "★" if self.store.get_meta(s["code"]).get("watch") else "",
             "code": s["code"], "name": s["name"], "close": f"{close:g}" if close else "-",
             "shares": self.store.shares(s["code"]) or "",
+            "plan": self.plan_text(s["code"]),
             "souvenir": h_cur["souvenir"] if h_cur else "(今年無資料)",
             "last_buy": h_cur["last_buy"] if h_cur else "",
             "meeting": h_cur["meeting"] if h_cur else "",
             "prev": h_prev["souvenir"] if h_prev else "",
         }
+
+    def plan_text(self, code):
+        buy = sum(p["shares"] for p in self.store.plans if p["code"] == code and p["side"] == "buy")
+        sell = sum(p["shares"] for p in self.store.plans if p["code"] == code and p["side"] == "sell")
+        return " / ".join(x for x in (f"買 {buy:,}" if buy else "", f"賣 {sell:,}" if sell else "") if x)
 
     def populate(self):
         keep = [c for c in self.tree.selection()]
@@ -426,6 +434,8 @@ class App(tk.Tk):
             if mode == "未持有" and held:
                 continue
             if mode == "關注中" and not meta.get("watch"):
+                continue
+            if mode == "已在規劃中" and not r["plan"]:
                 continue
             if mode == "最後買進日未過" and not (r["last_buy"] and r["last_buy"] >= today):
                 continue
@@ -444,12 +454,12 @@ class App(tk.Tk):
         rows.sort(key=key, reverse=self.sort_rev)
         self.tree.delete(*self.tree.get_children())
         for i, (r, held, watch) in enumerate(rows):
-            tag = "held" if held else "watch" if watch else "zebra" if i % 2 else ""
+            tag = "planned" if r["plan"] else "held" if held else "watch" if watch else "zebra" if i % 2 else ""
             self.tree.insert("", "end", iid=r["code"], values=[r[c[0]] for c in self.cols], tags=(tag,) if tag else ())
         keep = [c for c in keep if self.tree.exists(c)]
         if keep:
             self.tree.selection_set(keep)
-        self.status.set(f"共 {len(self.stocks)} 檔　顯示 {len(rows)} 檔　持有 {len(self.store.holdings)} 檔（綠）　關注（黃）")
+        self.status.set(f"共 {len(self.stocks)} 檔　顯示 {len(rows)} 檔　　底色：藍＝已在規劃　綠＝持有　黃＝關注")
 
     def sort_by(self, col):
         self.sort_rev = (not self.sort_rev) if col == self.sort_col else False
@@ -598,8 +608,21 @@ class App(tk.Tk):
             messagebox.showerror("錯誤", "請選擇股票並輸入有效股數")
             return
         codes = [c for c in codes if self.stocks.get(c, {}).get("close")]
+        dup = [c for c in codes if any(p["code"] == c and p["side"] == self.side.get() for p in self.store.plans)]
+        if dup:
+            names = "、".join(f"{c} {self.stocks[c]['name']}" for c in dup[:8]) + ("…" if len(dup) > 8 else "")
+            ans = messagebox.askyesnocancel("重複加入？", f"其中 {len(dup)} 檔已有相同動作的規劃：\n{names}\n\n"
+                                            "是 = 略過這些，只加入其餘\n否 = 仍全部加入（會重複）\n取消 = 不加入")
+            if ans is None:
+                return
+            if ans:
+                codes = [c for c in codes if c not in dup]
+        if not codes:
+            self.status.set("沒有新增任何規劃（都已在規劃中）")
+            return
         self.store.add_plans(codes, self.side.get(), n)
         self.refresh_plan()
+        self.populate()
         self.status.set(f"已加入規劃 {len(codes)} 檔（共 {len(self.store.plans)} 筆）　請至「買賣規劃」分頁查看總金額")
 
     def record_trade(self):
