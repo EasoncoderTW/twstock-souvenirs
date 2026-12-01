@@ -168,15 +168,27 @@ class App(tk.Tk):
         ttk.Entry(bar, textvariable=self.search_var, width=24).pack(side="left", padx=4)
         ttk.Label(bar, text="（代號 / 名稱 / 紀念品 / 備註）", foreground="#888").pack(side="left")
 
+        bulk = ttk.Frame(self.tab_stocks)
+        bulk.pack(fill="x", pady=(0, 6))
+        self.sel_var = tk.StringVar(value="已選 0 檔")
+        ttk.Label(bulk, textvariable=self.sel_var, width=10).pack(side="left")
+        ttk.Button(bulk, text="全選目前清單", command=self.select_all).pack(side="left")
+        ttk.Button(bulk, text="★ 加入關注", command=lambda: self.bulk_watch(True)).pack(side="left", padx=(12, 0))
+        ttk.Button(bulk, text="☆ 取消關注", command=lambda: self.bulk_watch(False)).pack(side="left", padx=4)
+        ttk.Button(bulk, text="＋ 加入買賣規劃（用右側動作與股數）", command=self.add_plan).pack(side="left", padx=(12, 0))
+        ttk.Label(bulk, text="多選：Shift 連選、⌘/Ctrl 點選、⌘/Ctrl+A 全選", foreground="#888").pack(side="right")
+
         paned = ttk.PanedWindow(self.tab_stocks, orient="horizontal")
         paned.pack(fill="both", expand=True)
         self.cols = [("watch", "★", 30, "center"), ("code", "代號", 60), ("name", "名稱", 90),
                      ("close", "股價", 70, "e"), ("shares", "持股", 70, "e"), ("souvenir", "今年紀念品", 190),
                      ("last_buy", "最後買進", 90), ("meeting", "開會日", 90), ("prev", "去年紀念品", 160)]
-        lf, self.tree = self._tree(paned, self.cols, selectmode="browse")
+        lf, self.tree = self._tree(paned, self.cols, selectmode="extended")
         for key, text, *_ in self.cols:
             self.tree.heading(key, command=lambda k=key: self.sort_by(k))
         self.tree.bind("<<TreeviewSelect>>", self.on_select)
+        for k in ("<Command-a>", "<Control-a>"):
+            self.tree.bind(k, lambda e: (self.select_all(), "break")[1])
         paned.add(lf, weight=3)
 
         right = ttk.Frame(paned, padding=(10, 0, 0, 0))
@@ -401,6 +413,7 @@ class App(tk.Tk):
         }
 
     def populate(self):
+        keep = [c for c in self.tree.selection()]
         today = date.today().isoformat()
         mode, q = self.filter_var.get(), self.search_var.get().strip().lower()
         rows = []
@@ -433,8 +446,9 @@ class App(tk.Tk):
         for i, (r, held, watch) in enumerate(rows):
             tag = "held" if held else "watch" if watch else "zebra" if i % 2 else ""
             self.tree.insert("", "end", iid=r["code"], values=[r[c[0]] for c in self.cols], tags=(tag,) if tag else ())
-        if self.selected and self.tree.exists(self.selected):
-            self.tree.selection_set(self.selected)
+        keep = [c for c in keep if self.tree.exists(c)]
+        if keep:
+            self.tree.selection_set(keep)
         self.status.set(f"共 {len(self.stocks)} 檔　顯示 {len(rows)} 檔　持有 {len(self.store.holdings)} 檔（綠）　關注（黃）")
 
     def sort_by(self, col):
@@ -445,6 +459,14 @@ class App(tk.Tk):
     # ================================================================ detail
     def on_select(self, _e=None):
         sel = self.tree.selection()
+        self.sel_var.set(f"已選 {len(sel)} 檔")
+        if len(sel) > 1:
+            self.selected = None
+            names = "、".join(self.stocks[c]["name"] for c in sel[:6]) + ("…" if len(sel) > 6 else "")
+            self.title_var.set(f"已選取 {len(sel)} 檔")
+            self.info_var.set(names + "\n可用上方按鈕批次關注 / 加入規劃（單檔詳細資料請只選一檔）")
+            self.update_estimate()
+            return
         if sel:
             self.selected = sel[0]
         if not self.selected or self.selected not in self.stocks:
@@ -481,18 +503,33 @@ class App(tk.Tk):
             webbrowser.open(f"https://www.wantgoo.com/stock/{self.selected}")
 
     def toggle_watch(self):
-        if self.selected:
-            self.store.update_meta(self.selected, watch=self.watch_var.get())
+        codes = self.tree.selection() or ((self.selected,) if self.selected else ())
+        if codes:
+            self.store.set_watch_many(codes, self.watch_var.get())
             self.populate()
             self.refresh_remind()
 
+    def select_all(self):
+        self.tree.selection_set(self.tree.get_children())
+
+    def bulk_watch(self, watch):
+        codes = self.tree.selection()
+        if not codes:
+            messagebox.showinfo("提示", "請先在左側選取股票")
+            return
+        self.store.set_watch_many(codes, watch)
+        self.populate()
+        self.on_select()
+        self.refresh_remind()
+        self.status.set(f"已{'加入' if watch else '取消'}關注 {len(codes)} 檔")
+
     def save_note(self):
-        if self.selected:
+        if self.selected and len(self.tree.selection()) <= 1:
             self.store.update_meta(self.selected, note=self.note.get("1.0", "end").strip())
             self.populate()
 
     def save_received(self):
-        if self.selected:
+        if self.selected and len(self.tree.selection()) <= 1:
             self.store.update_meta(self.selected, received_year=(self.rec_year.get(), self.rec_text.get().strip()))
             self.on_select()
             self.refresh_remind()
@@ -505,9 +542,25 @@ class App(tk.Tk):
             return None
 
     def update_estimate(self):
+        sel = self.tree.selection()
+        n = self._qty()
+        if len(sel) > 1:
+            if n is None:
+                self.est_var.set("請輸入有效股數（正整數）")
+                return
+            tot, miss = 0, 0
+            for c in sel:
+                px = self.stocks[c].get("close")
+                if not px:
+                    miss += 1
+                    continue
+                tot += trading.estimate(self.side.get(), n, px, self.store.settings).net
+            lab = "預估扣款合計" if self.side.get() == "buy" else "預估返還合計"
+            self.est_var.set(f"{len(sel)} 檔 × 各 {n} 股\n{lab}：{fmt_money(tot)} 元" + (f"\n（{miss} 檔無股價未計）" if miss else ""))
+            return
         if not self.selected:
             return
-        s, n = self.stocks[self.selected], self._qty()
+        s = self.stocks[self.selected]
         if not s.get("close") or n is None:
             self.est_var.set("請輸入有效股數（正整數），且需有股價")
             return
@@ -518,7 +571,7 @@ class App(tk.Tk):
 
     # ================================================================ actions
     def save_holding(self):
-        if not self.selected:
+        if not self.selected or len(self.tree.selection()) > 1:
             return
         try:
             n = int(self.inv_shares.get())
@@ -540,14 +593,19 @@ class App(tk.Tk):
 
     def add_plan(self):
         n = self._qty()
-        if not self.selected or n is None:
+        codes = list(self.tree.selection()) or ([self.selected] if self.selected else [])
+        if not codes or n is None:
             messagebox.showerror("錯誤", "請選擇股票並輸入有效股數")
             return
-        self.store.add_plan(self.selected, self.side.get(), n)
+        codes = [c for c in codes if self.stocks.get(c, {}).get("close")]
+        self.store.add_plans(codes, self.side.get(), n)
         self.refresh_plan()
-        self.status.set(f"已加入規劃：{self.selected}　請至「買賣規劃」分頁查看總金額")
+        self.status.set(f"已加入規劃 {len(codes)} 檔（共 {len(self.store.plans)} 筆）　請至「買賣規劃」分頁查看總金額")
 
     def record_trade(self):
+        if len(self.tree.selection()) > 1:
+            messagebox.showinfo("提示", "多選時請改用「加入買賣規劃」，再到規劃分頁統一記錄")
+            return
         s, n = self.stocks.get(self.selected), self._qty()
         if not s or n is None or not s.get("close"):
             messagebox.showerror("錯誤", "請輸入有效股數且需有股價")

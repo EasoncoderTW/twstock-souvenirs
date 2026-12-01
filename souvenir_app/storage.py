@@ -99,7 +99,7 @@ class Store:
     def get_meta(self, code):
         return self.meta.get(code, {"watch": False, "note": "", "received": {}})
 
-    def update_meta(self, code, **kw):
+    def update_meta(self, code, _save=True, **kw):
         m = dict(self.get_meta(code))
         m["received"] = dict(m.get("received", {}))
         if "received_year" in kw:
@@ -113,4 +113,18 @@ class Store:
             self.meta[code] = m
         else:
             self.meta.pop(code, None)
+        if _save:
+            self.save_meta()
+
+    def save_meta(self):
         self.meta_file.write_text(json.dumps(self.meta, ensure_ascii=False, indent=1), encoding="utf-8")
+
+    def set_watch_many(self, codes, watch):
+        for c in codes:
+            self.update_meta(c, _save=False, watch=watch)
+        self.save_meta()
+
+    def add_plans(self, codes, side, shares):
+        for c in codes:
+            self.plans.append({"code": c, "side": side, "shares": int(shares)})
+        self._save_plans()

@@ -1,6 +1,9 @@
 # 在 GitHub 上同時打包 macOS 與 Windows（無本機 Windows 時使用）
 name: build
-on: [workflow_dispatch]
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
 jobs:
   build:
     strategy:
